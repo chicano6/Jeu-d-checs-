@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Échecs 3D Responsive - IA</title>
+<style>
+body{
+  font-family: Arial, sans-serif;
+  background:#111;
+  color:#fff;
+  text-align:center;
+  margin:0; padding:20px;
+}
+h1{color:#4CAF50;margin-bottom:10px;}
+#board{
+  display:grid;
+  grid-template-columns:repeat(8,1fr);
+  grid-template-rows:repeat(8,1fr);
+  margin:20px auto;
+  max-width:90vw;
+  aspect-ratio:1/1;
+  border:3px solid #444;
+}
+.square{
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  cursor:pointer;
+  user-select:none;
+  font-size:28px;
+  transition: all 0.2s;
+}
+.square.moved{
+  transform:translateY(-10%) rotateX(10deg);
+  box-shadow:0 10px 20px rgba(0,0,0,0.5);
+}
+.light{background:#f0d9b5;color:#222;box-shadow:inset 0 3px 5px rgba(0,0,0,0.3);}
+.dark{background:#b58863;color:#111;box-shadow:inset 0 3px 5px rgba(0,0,0,0.3);}
+.selected{outline:3px solid yellow;}
+button{margin:5px;padding:10px 20px;border:none;border-radius:5px;font-weight:bold;cursor:pointer;background:#4CAF50;color:white;}
+#score{margin-top:10px;font-size:16px;color:#FFD700;}
+</style>
+</head>
+<body>
+
+<h1>♟ Échecs 3D Responsive</h1>
+<div>
+<button onclick="start2Players()">2 Joueurs</button>
+<button onclick="chooseAI()">Contre IA</button>
+<button onclick="undoMove()">Annuler</button>
+<button onclick="restart()">Recommencer</button>
+</div>
+<div id="board"></div>
+<p id="status"></p>
+<p id="score">Blanc 0 | Noir 0 | Nuls 0</p>
+
+<audio id="moveSound" src="https://freesound.org/data/previews/341/341695_3248244-lq.mp3"></audio>
+<audio id="captureSound" src="https://freesound.org/data/previews/256/256113_3263906-lq.mp3"></audio>
+<audio id="checkSound" src="https://freesound.org/data/previews/256/256112_3263906-lq.mp3"></audio>
+
+<!-- ⚡ Charger chess.js version UMD -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+
+<script>
+const boardEl=document.getElementById('board');
+const statusEl=document.getElementById('status');
+const scoreEl=document.getElementById('score');
+const moveSound=document.getElementById('moveSound');
+const captureSound=document.getElementById('captureSound');
+const checkSound=document.getElementById('checkSound');
+
+const PIECES={w:{p:'♙',r:'♖',n:'♘',b:'♗',q:'♕',k:'♔'},b:{p:'♟',r:'♜',n:'♞',b:'♝',q:'♛',k:'♚'}};
+
+let game=new Chess();
+let selectedSquare=null;
+let legalMoves=[];
+let vsAI=false;
+let aiLevel=1;
+let score={w:0,b:0,draw:0};
+
+function renderBoard(){
+  boardEl.innerHTML='';
+  const squares=['8','7','6','5','4','3','2','1'].flatMap(r=>['a','b','c','d','e','f','g','h'].map(f=>f+r));
+  squares.forEach((sq,idx)=>{
+    const squareEl=document.createElement('div');
+    squareEl.classList.add('square');
+    const isLight=Math.floor(idx/8)%2===idx%2;
+    squareEl.classList.add(isLight?'light':'dark');
+    squareEl.dataset.square=sq;
+    const piece=game.get(sq);
+    if(piece) squareEl.textContent=PIECES[piece.color][piece.type];
+    if(selectedSquare===sq)squareEl.classList.add('selected');
+    if(legalMoves.includes(sq))squareEl.style.outline='3px solid yellow';
+    squareEl.addEventListener('click',()=>onSquareClick(sq));
+    boardEl.appendChild(squareEl);
+  });
+  updateStatus();
+}
+
+function updateStatus(){
+  let s='';
+  if(game.in_checkmate()){
+    s=(game.turn()==='w'?'Noir':'Blanc')+' a gagné !';
+    updateScore(game.turn()==='w'?'b':'w');
+    playSound('check');
+  } else if(game.in_draw()){
+    s='Match nul !';
+    score.draw++;
+    restartAfterEnd();
+  } else{
+    s=(game.turn()==='w'?'Tour des Blancs':'Tour des Noirs');
+    if(game.in_check())playSound('check');
+  }
+  statusEl.textContent=s;
+  scoreEl.textContent=`Blanc ${score.w} | Noir ${score.b} | Nuls ${score.draw}`;
+}
+
+function onSquareClick(sq){
+  const piece=game.get(sq);
+  if(selectedSquare && legalMoves.includes(sq)){
+    let moveObj={from:selectedSquare,to:sq,promotion:'q'};
+    const move=game.move(moveObj);
+    const el=document.querySelector(`[data-square="${sq}"]`);
+    if(el)el.classList.add('moved');
+    setTimeout(()=>el.classList.remove('moved'),300);
+    if(move.captured)playSound('capture'); else playSound('move');
+    selectedSquare=null; legalMoves=[];
+    renderBoard();
+    if(vsAI && !game.game_over() && game.turn()==='b')setTimeout(()=>aiMove(),300);
+    return;
+  }
+  if(piece && piece.color===game.turn()){
+    selectedSquare=sq;
+    legalMoves=game.moves({square:sq,verbose:true}).map(m=>m.to);
+  } else{selectedSquare=null; legalMoves=[];}
+  renderBoard();
+}
+
+function playSound(type){
+  if(type==='move')moveSound.play();
+  if(type==='capture')captureSound.play();
+  if(type==='check')checkSound.play();
+}
+
+// ⚡ IA améliorée
+function aiMove(){
+  if(game.game_over())return;
+  let move;
+  const moves=game.moves();
+  if(aiLevel===1){
+    move=moves[Math.floor(Math.random()*moves.length)];
+  } else if(aiLevel===2){
+    const capture=moves.find(m=>{
+      const dest=game.move(m);
+      const captured=dest.captured;
+      game.undo();
+      return captured;
+    });
+    move=capture||moves[Math.floor(Math.random()*moves.length)];
+  } else if(aiLevel===3){
+    move=minimaxRoot(2).move;
+  } else {
+    move=minimaxRoot(4).move; // profondeur 4 = Expert
+  }
+  const m=game.move(move);
+  const el=document.querySelector(`[data-square="${m.to}"]`);
+  if(el)el.classList.add('moved'); setTimeout(()=>el.classList.remove('moved'),300);
+  if(m.captured)playSound('capture'); else playSound('move');
+  renderBoard();
+}
+
+// Minimax avec évaluation simple
+function minimaxRoot(depth){
+  let bestVal=-99999;
+  let bestMove=null;
+  const moves=game.moves();
+  moves.forEach(m=>{
+    game.move(m);
+    let val=-minimax(depth-1);
+    game.undo();
+    if(val>bestVal){
+      bestVal=val;
+      bestMove=m;
+    }
+  });
+  return {score:bestVal,move:bestMove};
+}
+
+function minimax(depth){
+  if(depth===0)return evaluate();
+  let best=-99999;
+  const moves=game.moves();
+  moves.forEach(m=>{
+    game.move(m);
+    let val=-minimax(depth-1);
+    game.undo();
+    if(val>best)best=val;
+  });
+  return best;
+}
+
+function evaluate(){
+  const pieceVal={p:1,n:3,b:3,r:5,q:9,k:1000};
+  let val=0;
+  game.board().forEach(row=>row.forEach(p=>{
+    if(p)val+=pieceVal[p.type]*(p.color==='w'?1:-1);
+  }));
+  return val;
+}
+
+// Interface
+function start2Players(){vsAI=false;game.reset();selectedSquare=null;legalMoves=[];renderBoard();}
+function chooseAI(){vsAI=true; let level=prompt("Choisis le niveau IA: 1-Facile,2-Moyen,3-Difficile,4-Expert","1"); aiLevel=parseInt(level)||1; game.reset(); selectedSquare=null; legalMoves=[];renderBoard();}
+function undoMove(){game.undo(); if(vsAI && game.turn()==='b')game.undo(); selectedSquare=null;legalMoves=[];renderBoard();}
+function restart(){game.reset();selectedSquare=null;legalMoves=[];renderBoard();}
+function restartAfterEnd(){setTimeout(()=>restart(),1500);}
+function updateScore(winner){if(winner==='w')score.w++; else if(winner==='b')score.b++; restartAfterEnd();}
+
+renderBoard();
+</script>
+</body>
+  </html>
